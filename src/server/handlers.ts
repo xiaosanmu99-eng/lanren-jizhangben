@@ -325,10 +325,17 @@ export const ingest = withErrors(async (request) => {
   const header = request.headers.get("authorization") ?? "";
   const supplied = header.startsWith("Bearer ") ? header.slice(7) : "";
   if (!supplied || !safeEqual(supplied, secret)) throw new HttpError(401, "记账入口拒绝了这个请求");
-  const body = (await readJson(request)) as { text?: unknown; externalId?: unknown; category?: unknown };
+  const body = (await readJson(request)) as {
+    text?: unknown;
+    externalId?: unknown;
+    category?: unknown;
+    action?: unknown;
+  };
   if (typeof body.text !== "string" || body.text.trim().length === 0 || [...body.text].length > 200) {
     throw new HttpError(400, "缺少要记的那句话");
   }
+  const action = body.action == null || body.action === "" ? null : body.action;
+  if (action != null && action !== "amend") throw new HttpError(400, "操作格式不对");
   let categoryOverride: string | null = null;
   if (body.category != null && body.category !== "") {
     if (typeof body.category !== "string") throw new HttpError(400, "标签格式不对");
@@ -343,7 +350,7 @@ export const ingest = withErrors(async (request) => {
         ? body.externalId
         : undefined;
   if (externalId === undefined) throw new HttpError(400, "外部编号格式不对");
-  if (externalId) {
+  if (externalId && action !== "amend") {
     const existing = await query<Row>(`SELECT ${COLUMNS} FROM transactions WHERE external_id = $1`, [externalId]);
     if (existing[0]) return json({ status: "duplicate", duplicate: true, transaction: toTransaction(existing[0]) });
   }
@@ -368,6 +375,27 @@ export const ingest = withErrors(async (request) => {
         ? blockingReasons.map((reason) => REASON_TEXT[reason])
         : [stored && !stored.ok ? stored.reason : "写一句说明，或选一个标签"];
     return json({ status: "needs_confirmation", duplicate: false, reasons, draft: parsed.draft }, 409);
+  }
+  if (action === "amend") {
+    // Amend only the amount of the most recent entry with the same merchant
+    // (last 30 days); merchant, tag and date stay as they were.
+    const today = shanghaiToday();
+    const sinceDate = new Date(`${today}T00:00:00Z`);
+    sinceDate.setUTCDate(sinceDate.getUTCDate() - 30);
+    const since = sinceDate.toISOString().slice(0, 10);
+    const found = await query<Row>(
+      `SELECT ${COLUMNS} FROM transactions WHERE merchant = $1 AND spent_on >= $2 ORDER BY spent_on DESC, created_at DESC LIMIT 1`,
+      [stored.merchant, since],
+    );
+    if (!found[0]) {
+      return json({ status: "not_found", duplicate: false, reasons: ["最近 30 天里没找到这笔账"] }, 404);
+    }
+    const now = new Date().toISOString();
+    const updated = await query<Row>(
+      `UPDATE transactions SET amount_cents = $1, updated_at = $2 WHERE id = $3 RETURNING ${COLUMNS}`,
+      [parsed.draft.amountCents, now, found[0].id],
+    );
+    return json({ status: "amended", duplicate: false, transaction: toTransaction(updated[0]) });
   }
   const now = new Date().toISOString();
   const rows = await query<Row>(

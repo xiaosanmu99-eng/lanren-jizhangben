@@ -407,6 +407,38 @@ test("ingest accepts an explicit custom tag", async () => {
   assert.equal(tooLong.status, 400);
 });
 
+test("ingest can amend the most recent matching entry", async () => {
+  const auth = { authorization: `Bearer ${process.env.LEDGER_INGEST_TOKEN}` };
+  const saved = await call(handlers.ingest, "/api/ingest", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ text: "烤冷面 11", externalId: "msg-amend-1" }),
+  });
+  assert.equal(saved.status, 201);
+  const id = (saved.body as { transaction: { id: string } }).transaction.id;
+
+  const amended = await call(handlers.ingest, "/api/ingest", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ text: "烤冷面 13", action: "amend" }),
+  });
+  assert.equal(amended.status, 200);
+  assert.equal((amended.body as { status: string }).status, "amended");
+  assert.equal((amended.body as { transaction: { id: string } }).transaction.id, id);
+  assert.equal((amended.body as { transaction: { amountCents: number } }).transaction.amountCents, 1300);
+
+  const missing = await call(handlers.ingest, "/api/ingest", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ text: "不存在的东西 5", action: "amend" }),
+  });
+  assert.equal(missing.status, 404);
+  assert.equal((missing.body as { status: string }).status, "not_found");
+
+  const count = await db.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM transactions");
+  assert.equal(count[0].count, "1");
+});
+
 test("custom tags, untagged rows, and free-form ingest survive the schema", async () => {
   const cookie = await ownerCookie();
   await db.query("ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_category_length_check");
