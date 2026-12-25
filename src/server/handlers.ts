@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { planImport, toBackup } from "@/lib/backup";
 import { isValidYmd, shanghaiToday } from "@/lib/dates";
 import { parseEntry, REASON_TEXT } from "@/lib/parse";
+import { parseOcrText } from "@/lib/ocr";
 import { charLength, parseEditable, splitDescription, TAG_MAX_LENGTH } from "@/lib/record";
 import type { Transaction } from "@/lib/types";
 import { summarizeWeek } from "@/lib/week";
@@ -331,11 +332,13 @@ export const ingest = withErrors(async (request) => {
     category?: unknown;
     action?: unknown;
   };
-  if (typeof body.text !== "string" || body.text.trim().length === 0 || [...body.text].length > 200) {
+  const action = body.action == null || body.action === "" ? null : body.action;
+  if (action != null && action !== "amend" && action !== "ocr") throw new HttpError(400, "操作格式不对");
+  // OCR text from a payment screenshot is much longer than a typed line.
+  const textLimit = action === "ocr" ? 2000 : 200;
+  if (typeof body.text !== "string" || body.text.trim().length === 0 || [...body.text].length > textLimit) {
     throw new HttpError(400, "缺少要记的那句话");
   }
-  const action = body.action == null || body.action === "" ? null : body.action;
-  if (action != null && action !== "amend") throw new HttpError(400, "操作格式不对");
   let categoryOverride: string | null = null;
   if (body.category != null && body.category !== "") {
     if (typeof body.category !== "string") throw new HttpError(400, "标签格式不对");
@@ -353,6 +356,49 @@ export const ingest = withErrors(async (request) => {
   if (externalId && action !== "amend") {
     const existing = await query<Row>(`SELECT ${COLUMNS} FROM transactions WHERE external_id = $1`, [externalId]);
     if (existing[0]) return json({ status: "duplicate", duplicate: true, transaction: toTransaction(existing[0]) });
+  }
+  if (action === "ocr") {
+    // Raw OCR text from an iOS Shortcut screenshot of a payment page.
+    const ocr = parseOcrText(body.text);
+    if (!ocr.ok) {
+      return json(
+        { status: "needs_confirmation", duplicate: false, reasons: ocr.reasons, message: ocr.reasons.join("，") },
+        409,
+      );
+    }
+    const storedOcr = splitDescription(ocr.merchant, categoryOverride ?? ocr.category);
+    if (!storedOcr.ok) {
+      return json(
+        { status: "needs_confirmation", duplicate: false, reasons: [storedOcr.reason], message: storedOcr.reason },
+        409,
+      );
+    }
+    const nowOcr = new Date().toISOString();
+    const rowsOcr = await query<Row>(
+      `INSERT INTO transactions (id, amount_cents, spent_on, merchant, category, note, external_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+       RETURNING ${COLUMNS}`,
+      [
+        randomUUID(),
+        ocr.amountCents,
+        shanghaiToday(),
+        storedOcr.merchant,
+        storedOcr.category,
+        "快捷指令截图",
+        externalId,
+        nowOcr,
+      ],
+    );
+    const yuan = (Math.abs(ocr.amountCents) / 100).toFixed(2);
+    return json(
+      {
+        status: "saved",
+        duplicate: false,
+        transaction: toTransaction(rowsOcr[0]),
+        message: `已记：${storedOcr.merchant} ¥${yuan}${ocr.amountCents < 0 ? "（退款）" : ""}`,
+      },
+      201,
+    );
   }
   const parsed = parseEntry(body.text, shanghaiToday());
   // An explicit tag from the caller wins over the keyword-detected starter
