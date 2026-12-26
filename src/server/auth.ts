@@ -28,7 +28,9 @@ function sha256Buffer(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
-export function configuredSecret(name: "LEDGER_SETUP_TOKEN" | "LEDGER_INGEST_TOKEN"): string | null {
+export function configuredSecret(
+  name: "LEDGER_SETUP_TOKEN" | "LEDGER_INGEST_TOKEN" | "LEDGER_SHORTCUT_TOKEN",
+): string | null {
   const value = process.env[name] ?? "";
   return value.length >= 16 ? value : null;
 }

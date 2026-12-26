@@ -322,10 +322,17 @@ export const getRecap = withErrors(async (request) => {
 export const ingest = withErrors(async (request) => {
   await ensureReady();
   const secret = configuredSecret("LEDGER_INGEST_TOKEN");
-  if (!secret) throw new HttpError(503, "记账入口还没配置");
+  // Optional second token for the iOS Shortcut, so it can be rotated
+  // independently of the chat-ingest token.
+  const shortcutSecret = configuredSecret("LEDGER_SHORTCUT_TOKEN");
+  if (!secret && !shortcutSecret) throw new HttpError(503, "记账入口还没配置");
   const header = request.headers.get("authorization") ?? "";
   const supplied = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!supplied || !safeEqual(supplied, secret)) throw new HttpError(401, "记账入口拒绝了这个请求");
+  const authorized =
+    supplied.length > 0 &&
+    ((secret !== null && safeEqual(supplied, secret)) ||
+      (shortcutSecret !== null && safeEqual(supplied, shortcutSecret)));
+  if (!authorized) throw new HttpError(401, "记账入口拒绝了这个请求");
   const body = (await readJson(request)) as {
     text?: unknown;
     externalId?: unknown;
