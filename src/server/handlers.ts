@@ -388,7 +388,7 @@ export const ingest = withErrors(async (request) => {
       [
         randomUUID(),
         ocr.amountCents,
-        shanghaiToday(),
+        ocr.spentOn ?? shanghaiToday(),
         storedOcr.merchant,
         storedOcr.category,
         "快捷指令截图",
